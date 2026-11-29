@@ -256,7 +256,7 @@ class HealthConnectManager(private val context: Context) {
             endTime = endInstant,
             endZoneOffset = ZoneOffset.systemDefault().rules.getOffset(endInstant),
             title = if (session.isNap) "Nap (RingConn Gen 2)" else session.sessionLabel,
-            notes = "Recorded with SleepAsRingConn (Local First)",
+            notes = "Recorded with RingConn Sleep (Local First)",
             stages = stages,
             metadata = Metadata(clientRecordId = "ringconn_sleep_${session.startTimeMillis}")
         )

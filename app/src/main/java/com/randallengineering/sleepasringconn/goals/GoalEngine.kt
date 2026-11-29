@@ -134,14 +134,18 @@ object GoalEngine {
             GoalType.SLEEP_DURATION -> {
                 val daySessions = sessions.filter { it.endTimeMillis in bin.startMillis..bin.endMillis || it.startTimeMillis in bin.startMillis..bin.endMillis }
                 if (daySessions.isNotEmpty()) {
-                    val totalMinutes = daySessions.sumOf { it.totalDurationMinutes }
+                    val totalMinutes = daySessions.sumOf {
+                        (it.lightMinutes + it.deepMinutes + it.remMinutes).takeIf { s -> s > 0 } ?: it.totalDurationMinutes
+                    }
                     totalMinutes / 60.0f
                 } else null
             }
             GoalType.DEEP_SLEEP_PCT -> {
                 val daySessions = sessions.filter { it.endTimeMillis in bin.startMillis..bin.endMillis || it.startTimeMillis in bin.startMillis..bin.endMillis }
                 if (daySessions.isNotEmpty()) {
-                    val totalMin = daySessions.sumOf { it.totalDurationMinutes }
+                    val totalMin = daySessions.sumOf {
+                        (it.lightMinutes + it.deepMinutes + it.remMinutes).takeIf { s -> s > 0 } ?: it.totalDurationMinutes
+                    }
                     val deepMin = daySessions.sumOf { it.deepMinutes }
                     if (totalMin > 0) (deepMin.toFloat() / totalMin.toFloat()) * 100f else null
                 } else null

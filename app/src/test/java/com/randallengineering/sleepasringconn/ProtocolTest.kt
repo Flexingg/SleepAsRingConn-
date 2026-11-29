@@ -298,4 +298,23 @@ class ProtocolTest {
         val spo2 = LiveSample.parseSpo2(bytes)
         assertEquals(98, spo2)
     }
+
+    @Test
+    fun macCandidatePrefersTheOneMatchingTheAdvertisedName() {
+        val address = byteArrayOf(0x11, 0x22, 0x33, 0x44, 0x55, 0x66)
+        val sysId = byteArrayOf(0x11, 0x22, 0x33, 0x44, 0xA1.toByte(), 0xB2.toByte())
+        val c = RingAuth.macCandidates(address, sysId, "RingConn Gen2-A1B2")
+        assertArrayEquals(sysId, c.first())
+        assertEquals(2, c.size)
+        assertArrayEquals(address, RingAuth.macCandidates(address, address.copyOf(), "RingConn").single())
+    }
+
+    @Test
+    fun syncOpenAsksForEverythingUpToNow() {
+        val cmd = RingProtocol.createSyncUpToNowCommand(RingProtocol.CHANNEL_SLEEP)
+        val cursor = ((cmd[2].toLong() and 0xFF) shl 24) or ((cmd[3].toLong() and 0xFF) shl 16) or
+            ((cmd[4].toLong() and 0xFF) shl 8) or (cmd[5].toLong() and 0xFF)
+        val nowCursor = System.currentTimeMillis() / 1000 - RingProtocol.SYNC_EPOCH
+        assertTrue(kotlin.math.abs(nowCursor - cursor) < 5)
+    }
 }

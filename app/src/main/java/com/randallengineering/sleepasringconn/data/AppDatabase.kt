@@ -100,15 +100,51 @@ interface SleepSessionDao {
     suspend fun deleteAll()
 }
 
+@Dao
+interface SmartAlarmDao {
+    @Query("SELECT * FROM smart_alarms ORDER BY hour ASC, minute ASC, id ASC")
+    fun getAllAlarms(): Flow<List<SmartAlarmEntity>>
+
+    @Query("SELECT * FROM smart_alarms ORDER BY hour ASC, minute ASC, id ASC")
+    suspend fun getAllAlarmsList(): List<SmartAlarmEntity>
+
+    @Query("SELECT * FROM smart_alarms WHERE isEnabled = 1 ORDER BY hour ASC, minute ASC, id ASC")
+    suspend fun getEnabledAlarms(): List<SmartAlarmEntity>
+
+    @Query("SELECT * FROM smart_alarms WHERE id = :id")
+    suspend fun getById(id: Long): SmartAlarmEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(alarm: SmartAlarmEntity): Long
+
+    @Update
+    suspend fun update(alarm: SmartAlarmEntity)
+
+    @Query("DELETE FROM smart_alarms WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("UPDATE smart_alarms SET isEnabled = :enabled WHERE id = :id")
+    suspend fun setEnabled(id: Long, enabled: Boolean)
+
+    @Query("UPDATE smart_alarms SET skipNextEpochMillis = :skipMillis WHERE id = :id")
+    suspend fun setSkipNext(id: Long, skipMillis: Long?)
+}
+
 @Database(
-    entities = [EpochEntity::class, DeviceStatusEntity::class, SleepSessionEntity::class],
-    version = 3,
+    entities = [
+        EpochEntity::class,
+        DeviceStatusEntity::class,
+        SleepSessionEntity::class,
+        SmartAlarmEntity::class
+    ],
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun epochDao(): EpochDao
     abstract fun deviceStatusDao(): DeviceStatusDao
     abstract fun sleepSessionDao(): SleepSessionDao
+    abstract fun smartAlarmDao(): SmartAlarmDao
 
     companion object {
         @Volatile
@@ -131,6 +167,37 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `smart_alarms` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `hour` INTEGER NOT NULL,
+                        `minute` INTEGER NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `scheduleMode` TEXT NOT NULL,
+                        `repeatDaysMask` INTEGER NOT NULL,
+                        `specificDateEpochDay` INTEGER,
+                        `targetSleepMinutes` INTEGER NOT NULL,
+                        `smartWakeWindowMinutes` INTEGER NOT NULL,
+                        `gentleFadeSeconds` INTEGER NOT NULL,
+                        `vibrationPattern` TEXT NOT NULL,
+                        `ringtoneUri` TEXT,
+                        `snoozeMinutes` INTEGER NOT NULL,
+                        `maxSnoozes` INTEGER NOT NULL,
+                        `bedtimeReminderMinutesBefore` INTEGER NOT NULL,
+                        `skipNextEpochMillis` INTEGER,
+                        `scheduledTriggerMillis` INTEGER,
+                        `createdAtMillis` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_smart_alarms_isEnabled` ON `smart_alarms` (`isEnabled`)")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -138,8 +205,8 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "sleep_as_ringconn.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
-                    .fallbackToDestructiveMigration()
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .fallbackToDestructiveMigration(dropAllTables = false)
                     .build()
                 INSTANCE = instance
                 instance
@@ -147,3 +214,4 @@ abstract class AppDatabase : RoomDatabase() {
         }
     }
 }
+
