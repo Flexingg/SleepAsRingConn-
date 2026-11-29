@@ -12,7 +12,7 @@ enum class SleepDetectionMode(val label: String, val description: String) {
     ),
     MANUAL(
         "Manual",
-        "Nothing is detected. Sessions come only from Start/Stop, Add Session, or Sleep as Android tracking."
+        "Record sleep only when you tap Start & Stop or add sessions manually."
     )
 }
 

@@ -155,7 +155,7 @@ object AppUpdater {
             val info = context.packageManager.getPackageArchiveInfo(partial.path, 0)
             if (info == null || info.packageName != context.packageName) {
                 partial.delete()
-                throw IllegalStateException("Downloaded file is not a SleepAsRingConn APK")
+                throw IllegalStateException("Downloaded file is not a RingConn Sleep APK")
             }
             partial.renameTo(target)
             target

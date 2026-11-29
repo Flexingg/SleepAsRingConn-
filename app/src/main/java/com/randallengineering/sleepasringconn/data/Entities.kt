@@ -78,3 +78,32 @@ data class SleepSessionEntity(
     val isUserEdited: Boolean = false,
     val sessionLabel: String = "Overnight Sleep"
 )
+
+@Entity(
+    tableName = "smart_alarms",
+    indices = [
+        Index(value = ["isEnabled"])
+    ]
+)
+data class SmartAlarmEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val label: String = "Morning Alarm",
+    val hour: Int = 7,
+    val minute: Int = 0,
+    val isEnabled: Boolean = true,
+    val scheduleMode: String = "FIXED_TIME",
+    val repeatDaysMask: Int = 0b0111110,
+    val specificDateEpochDay: Long? = null,
+    val targetSleepMinutes: Int = 450,
+    val smartWakeWindowMinutes: Int = 20,
+    val gentleFadeSeconds: Int = 60,
+    val vibrationPattern: String = "GENTLE_PULSE",
+    val ringtoneUri: String? = null,
+    val snoozeMinutes: Int = 9,
+    val maxSnoozes: Int = 3,
+    val bedtimeReminderMinutesBefore: Int = 30,
+    val skipNextEpochMillis: Long? = null,
+    val scheduledTriggerMillis: Long? = null,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+

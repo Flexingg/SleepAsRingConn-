@@ -25,8 +25,6 @@ import com.randallengineering.sleepasringconn.protocol.RingAuth
 import com.randallengineering.sleepasringconn.protocol.RingProtocol
 import com.randallengineering.sleepasringconn.protocol.SportRecord
 import com.randallengineering.sleepasringconn.sensor.MotionSensorManager
-import com.randallengineering.sleepasringconn.sleepasandroid.ActigraphTimeline
-import com.randallengineering.sleepasringconn.sleepasandroid.SleepAsAndroidBridge
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,8 +33,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -70,13 +71,10 @@ object BleConnectionManager {
     private const val LIVE_STALL_MS = 6_000L
     /** Grace after entering live mode before silence counts as a stall. */
     private const val LIVE_ENTRY_GRACE_MS = 15_000L
-    private const val PREF_SAA_LIVE_HR = "saa_live_hr_during_tracking"
     private const val LIVE_HR_STALE_MS = 60_000L
     private const val IDLE_FETCH_MS = 60_000L
-    /** Sleep-channel drain cadence while Sleep as Android is tracking. */
+    /** Sleep-channel drain cadence during active sleep tracking. */
     private const val TRACKING_DRAIN_MS = 90_000L
-    /** While SaA shows its live graph (it sets batch size 1), drain more often. */
-    private const val TRACKING_DRAIN_VISIBLE_MS = 30_000L
     /** Background full drain cadence otherwise. */
     private const val BACKGROUND_DRAIN_MS = 30 * 60_000L
 
@@ -112,26 +110,24 @@ object BleConnectionManager {
     private val _liveHrv = MutableStateFlow<Int?>(null)
     val liveHrv: StateFlow<Int?> = _liveHrv.asStateFlow()
 
-    /** Live measurement is wanted (by the dashboard or by Sleep as Android tracking). */
+    /** Live measurement is wanted (e.g. by the dashboard or HR broadcast). */
     private val _isLiveMonitoring = MutableStateFlow(false)
     val isLiveMonitoring: StateFlow<Boolean> = _isLiveMonitoring.asStateFlow()
 
+    private val _isSleepTracking = MutableStateFlow(false)
+    val isSleepTracking: StateFlow<Boolean> = _isSleepTracking.asStateFlow()
+
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
-
-    /**
-     * Whether live HR runs during Sleep as Android tracking. Off by default: continuous live mode
-     * keeps the ring's optical sensor busy, and its own 2.5-minute epochs then carry no HR, HRV or
-     * SpO2 (seen on FR02.018: every epoch recorded during live mode was empty).
-     */
-    private val _liveHrDuringTracking = MutableStateFlow(false)
-    val liveHrDuringTracking: StateFlow<Boolean> = _liveHrDuringTracking.asStateFlow()
 
     private val _isRingLedOn = MutableStateFlow(false)
     val isRingLedOn: StateFlow<Boolean> = _isRingLedOn.asStateFlow()
 
     private val _recentLogs = MutableStateFlow<List<String>>(emptyList())
     val recentLogs: StateFlow<List<String>> = _recentLogs.asStateFlow()
+
+    private val _persistedEpochs = MutableSharedFlow<List<BulkRecord>>(extraBufferCapacity = 8)
+    val persistedEpochs: SharedFlow<List<BulkRecord>> = _persistedEpochs.asSharedFlow()
 
     // ------------------------------------------------------------------ session state
 
@@ -177,8 +173,6 @@ object BleConnectionManager {
         val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         bluetoothAdapter = manager?.adapter
         registerBluetoothStateReceiver(context.applicationContext)
-        _liveHrDuringTracking.value = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(PREF_SAA_LIVE_HR, false)
         ensureConnected()
 
         // Seed the dashboard with the latest stored vitals until live values arrive.
@@ -194,7 +188,7 @@ object BleConnectionManager {
         }
     }
 
-    /** Lets other components (e.g. the Sleep as Android bridge) write to the Diagnostics log. */
+    /** Lets other components write to the Diagnostics log. */
     fun logEvent(msg: String) = log(msg)
 
     private fun log(msg: String) {
@@ -519,11 +513,10 @@ object BleConnectionManager {
                 lastRxSummary = now
             }
 
-            // 1. History drains: requested, periodic, or the frequent sleep-channel drain that
-            //    feeds the Sleep as Android actigraph.
+            // 1. History drains: requested, periodic, or the frequent sleep-channel drain while
+            //    native sleep tracking / smart alarm monitoring is active.
             val fullDue = fullSyncRequested || now - lastFullDrain >= BACKGROUND_DRAIN_MS
-            val drainEvery = if (SleepAsAndroidBridge.batchSize <= 1) TRACKING_DRAIN_VISIBLE_MS else TRACKING_DRAIN_MS
-            val trackingDue = sleepTracking && (quickDrainRequested || now - lastDrain >= drainEvery)
+            val trackingDue = sleepTracking && (quickDrainRequested || now - lastDrain >= TRACKING_DRAIN_MS)
             if (fullDue || trackingDue) {
                 fullSyncRequested = false
                 quickDrainRequested = false
@@ -752,11 +745,19 @@ object BleConnectionManager {
         if (_liveHeartRate.value == null) sorted.lastOrNull { it.heartRate != null }?.heartRate?.let { _liveHeartRate.value = it }
         if (lastLiveSpo2At == 0L) sorted.lastOrNull { it.spo2Percent != null }?.spo2Percent?.let { _liveSpo2.value = it }
         appContext?.let { ctx ->
-            val levels = BulkRecord.floorSubtractedMotion(sorted).map { ActigraphTimeline.toSaaValue(it) }
-            MotionSensorManager.getInstance(ctx).reportRingBatchMotions(levels)
+            val latest = sorted.lastOrNull()
+            if (latest != null && System.currentTimeMillis() - latest.timestampMillis <= 5 * 60_000L) {
+                val levels = BulkRecord.floorSubtractedMotion(sorted).map { scaleMotionForVisualizer(it) }
+                levels.lastOrNull()?.let { latestLevel ->
+                    MotionSensorManager.getInstance(ctx).reportRingBatchMotions(listOf(latestLevel))
+                }
+            }
         }
-        SleepAsAndroidBridge.onEpochs(sorted)
+        _persistedEpochs.tryEmit(sorted)
     }
+
+    private fun scaleMotionForVisualizer(rawMotion: Int): Float =
+        (rawMotion * 0.08f).coerceIn(0f, 3.0f)
 
     // ------------------------------------------------------------------ frame dispatch
 
@@ -817,7 +818,6 @@ object BleConnectionManager {
         if (hr == null) return
         _liveHeartRate.value = hr
         HrBroadcastManager.broadcastHeartRate(hr)
-        SleepAsAndroidBridge.onLiveHeartRate(hr)
     }
 
     private fun onDescriptor(f: ByteArray) {
@@ -884,15 +884,7 @@ object BleConnectionManager {
         if (!_isConnected.value) ensureConnected()
     }
 
-    private fun liveWanted(): Boolean = userLiveWanted || (sleepTracking && _liveHrDuringTracking.value)
-
-    fun setLiveHrDuringTracking(enabled: Boolean) {
-        _liveHrDuringTracking.value = enabled
-        appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()
-            ?.putBoolean(PREF_SAA_LIVE_HR, enabled)?.apply()
-        _isLiveMonitoring.value = liveWanted()
-        log("Live HR during sleep tracking: ${if (enabled) "on" else "off (epoch vitals only)"}")
-    }
+    private fun liveWanted(): Boolean = userLiveWanted
 
     /** Who currently wants live mode ("dashboard", "hr_broadcast", ...). */
     private val liveOwners = java.util.Collections.synchronizedSet(HashSet<String>())
@@ -912,21 +904,32 @@ object BleConnectionManager {
         _isLiveMonitoring.value = liveWanted()
     }
 
+    /** Who currently wants sleep-channel 90s tracking ("manual_sleep", "smart_alarm", ...). */
+    private val sleepTrackingOwners = mutableSetOf<String>()
+
     /**
-     * Sleep as Android tracking on/off. While on: live HR is kept running (with watchdog) and the
-     * sleep channel is drained every 90 s so motion reaches the actigraph within a few minutes.
-     * Turning it off triggers a full drain.
+     * Native sleep tracking / smart alarm monitoring on/off. While on, the sleep channel is
+     * drained every 90 s so new epochs arrive promptly. Turning it off triggers a full drain
+     * once all owners have stopped tracking.
      */
-    fun setSleepTracking(enabled: Boolean) {
-        if (sleepTracking == enabled) return
-        sleepTracking = enabled
+    fun setSleepTracking(enabled: Boolean, owner: String = "manual_sleep") {
+        val nextEnabled = synchronized(sleepTrackingOwners) {
+            if (enabled) {
+                sleepTrackingOwners.add(owner)
+            } else {
+                sleepTrackingOwners.remove(owner)
+            }
+            sleepTrackingOwners.isNotEmpty()
+        }
+        if (sleepTracking == nextEnabled) return
+        sleepTracking = nextEnabled
+        _isSleepTracking.value = nextEnabled
         _isLiveMonitoring.value = liveWanted()
         log(
-            if (!enabled) "Sleep tracking ended: full drain"
-            else if (_liveHrDuringTracking.value) "Sleep tracking: live HR + 90 s history drains"
+            if (!nextEnabled) "Sleep tracking ended: full drain"
             else "Sleep tracking: 90 s history drains (HR/HRV/SpO2 from ring epochs)"
         )
-        if (enabled) {
+        if (nextEnabled) {
             quickDrainRequested = true // get the newest epochs right away
             ensureConnected()
         } else {
